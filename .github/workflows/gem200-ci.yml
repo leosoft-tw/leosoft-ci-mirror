@@ -1,0 +1,54 @@
+name: GEM200 CI (mirror)
+
+# Public CI mirror: this repo holds ONLY workflow files and docs.
+# No SDK source, no keys, no binaries live here.
+# The workflow checks out the PRIVATE repo leosoft-tw/secsgem-demo
+# with a read-only deploy key (secret GEM200_DEPLOY_KEY) and runs
+# its own scripts/ci.sh. Public repos get unlimited free Actions
+# minutes, so this unblocks CI while the SDK repos stay private.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'secsgem-demo ref to test (branch, tag or SHA)'
+        required: false
+        default: 'master'
+
+jobs:
+  sdk-ci:
+    name: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out private secsgem-demo (read-only deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: leosoft-tw/secsgem-demo
+          ref: ${{ github.event.inputs.ref || 'master' }}
+          ssh-key: ${{ secrets.GEM200_DEPLOY_KEY }}
+          path: secsgem-demo
+
+      - name: Set up .NET 8 and 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Run SDK CI (scripts/ci.sh, Test channel)
+        working-directory: secsgem-demo
+        run: bash scripts/ci.sh
+
+      - name: Upload CI reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ matrix.os }}
+          path: secsgem-demo/reports/ci
+          if-no-files-found: warn
