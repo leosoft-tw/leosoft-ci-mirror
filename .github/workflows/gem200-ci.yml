@@ -34,12 +34,21 @@ jobs:
           ssh-key: ${{ secrets.GEM200_DEPLOY_KEY }}
           path: secsgem-demo
 
-      - name: Set up .NET 8 and 10
+      - name: Set up .NET 8 and 10 (exact pins from secsgem-demo ci.yml, global.json pins 10.0.402 with rollForward disable)
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            8.0.x
-            10.0.x
+            8.0.426
+            10.0.402
+
+      - name: Set up Python 3.12 and Node 22 (as in secsgem-demo ci.yml)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Run SDK CI (scripts/ci.sh, Test channel)
         working-directory: secsgem-demo
