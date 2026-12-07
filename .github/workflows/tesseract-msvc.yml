@@ -1,0 +1,105 @@
+# Tesseract MSVC Windows build — job for the public CI mirror repo.
+#
+# Put this file in leosoft-tw/leosoft-ci-mirror as
+# .github/workflows/tesseract-msvc.yml and trigger it with workflow_dispatch.
+#
+# What it does (and does NOT do):
+# - Checks out the PRIVATE repo leosoft-tw/leosoft-aoi-sdk with a READ-ONLY
+#   deploy key stored as the Actions secret AOI_DEPLOY_KEY in the mirror repo.
+#   The private key lives only as a secret; no AOI source, key, or binary is
+#   ever committed to this public mirror repo.
+# - Runs tools/build-tesseract-windows-msvc.ps1 from the AOI branch
+#   fix/installer-tesseract-20261204 (the script is not on main yet).
+#   That script builds Tesseract 5.5.0 + Leptonica 1.85.0 from source with
+#   VS2022 v143 x64, downloads are SHA256-verified, and it already rejects
+#   any libgcc / libstdc++ / libwinpthread import via dumpbin.
+# - Re-verifies the outputs independently (exe exists, --version,
+#   --list-langs lists eng, dumpbin shows no GPL DLLs) and uploads the
+#   staged runtime as an artifact. The artifact is the deliverable; nothing
+#   is committed back to any repo.
+#
+# What the script needs on the runner (windows-latest provides all of it):
+# - Visual Studio 2022 with Desktop development with C++ (v143 toolset),
+#   entered via ilammy/msvc-dev-cmd (x64 Developer PowerShell environment:
+#   VisualStudioVersion=17.0, VSCMD_ARG_TGT_ARCH=x64).
+# - cmake.exe, dumpbin.exe, tar.exe (preinstalled on windows-latest).
+# - Network access to codeload.github.com and raw.githubusercontent.com
+#   (SHA256-pinned downloads of Leptonica 1.85.0, Tesseract 5.5.0,
+#   tessdata_best 4.1.0 eng.traineddata, and the three license texts).
+#
+# Expected outputs (staged under $STAGE):
+# - tools/tesseract/tesseract.exe, tesseract55.dll, leptonica-1.85.0.dll
+# - tools/tesseract/tessdata/eng.traineddata
+# - licenses/ (tesseract Apache-2.0, leptonica BSD-2-Clause, tessdata_best Apache-2.0)
+# - SHA256.json, msvc-build-info.txt, dumpbin-dependents.txt
+# All three binaries must import only the MSVC runtime (VCRUNTIME140 /
+# MSVCP140); any libgcc_s_seh-1.dll, libstdc++-6.dll or libwinpthread-1.dll
+# import fails the job (GPL, not allowed by the repo rules).
+
+name: Tesseract MSVC build (AOI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      aoi_ref:
+        description: 'AOI branch or commit to build from'
+        required: true
+        default: 'fix/installer-tesseract-20261204'
+
+permissions:
+  contents: read
+
+jobs:
+  build-tesseract-msvc:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out private AOI repo (read-only deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: leosoft-tw/leosoft-aoi-sdk
+          ref: ${{ inputs.aoi_ref }}
+          ssh-key: ${{ secrets.AOI_DEPLOY_KEY }}
+          path: aoi
+
+      - name: Enter x64 Developer PowerShell (VS2022)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build MSVC Tesseract from source
+        shell: powershell
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'stage'
+          & .\aoi\tools\build-tesseract-windows-msvc.ps1 -OutDir $stage
+          if ($LASTEXITCODE -ne 0) { throw "build-tesseract-windows-msvc.ps1 failed." }
+
+      - name: Verify staged runtime (independent re-check)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'stage'
+          $exe = Join-Path $stage 'tools\tesseract\tesseract.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe." }
+          foreach ($name in 'tesseract55.dll', 'leptonica-1.85.0.dll') {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage "tools\tesseract\$name"))) { throw "Missing $name." }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $stage 'SHA256.json'))) { throw 'Missing SHA256.json.' }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'tesseract --version failed.' }
+          $langs = & $exe --list-langs --tessdata-dir (Join-Path $stage 'tools\tesseract\tessdata')
+          if ($langs -notcontains 'eng') { throw 'eng not listed by --list-langs.' }
+          foreach ($name in 'tesseract.exe', 'tesseract55.dll', 'leptonica-1.85.0.dll') {
+            $imports = & dumpbin.exe /DEPENDENTS (Join-Path $stage "tools\tesseract\$name")
+            if ($imports -match '(?i)\b(?:libgcc[^\s]*|libstdc\+\+[^\s]*|libwinpthread[^\s]*)\.dll\b') {
+              throw "Disallowed GCC runtime import in $name."
+            }
+          }
+          Write-Host 'Verification passed: exe runs, eng listed, no GPL DLLs.'
+
+      - name: Upload staged MSVC OCR runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: tesseract-msvc-win-x64
+          path: stage/
+          retention-days: 30
