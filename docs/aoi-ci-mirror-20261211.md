@@ -21,7 +21,8 @@
 
 ## workflow_dispatch 執行結果
 
-- （觸發後填寫 run id 與狀態）
+- 未能觸發。原因：GitHub 只允許 dispatch 存在於預設分支（main）上的 workflow；`aoi-ci.yml` 目前只在 `feat/aoi-ci-mirror-20261211` 分支上，API 回 404（`gh workflow run aoi-ci.yml --ref feat/aoi-ci-mirror-20261211` 與 REST `POST .../actions/workflows/aoi-ci.yml/dispatches` 皆 404；`gh api .../actions/workflows` 清單確認只有 GEM200 與 Tesseract 兩個 workflow）。
+- 沒有 run id。需先把此分支合併到 main（任務目前要求不合併），合併後再以 `gh workflow run aoi-ci.yml -f ref=main` 觸發。
 
 ## 還沒做完的事
 
