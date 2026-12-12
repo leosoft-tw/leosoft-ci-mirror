@@ -1,0 +1,133 @@
+name: CI
+
+# Minimal-disclosure mirror workflow. Private repository name, build/test
+# targets and credentials are supplied via Actions secrets and are not
+# written in this public file. Required secrets (values never committed):
+#   PRIVATE_REPO, DEPLOY_KEY, BUILD_TARGET, TEST_PROJECT, VERIFY_SCRIPT
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Ref to test'
+        required: false
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      LEOSOFT_NO_AUTO_ACTIVATE: '1'
+    steps:
+      - name: Validate ref
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == *".."* ]] || [[ "$REF" == /* ]]; then
+            echo "Ref not allowed" >&2; exit 1
+          fi
+          if [[ "$REF" =~ ^main$ ]] \
+             || [[ "$REF" =~ ^(feat|fix|docs|test|chore)/[A-Za-z0-9._/-]+$ ]] \
+             || [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Ref accepted"
+          else
+            echo "Ref not allowed" >&2; exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          path: src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            8.0.426
+            10.0.402
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependency [Linux]
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr poppler-utils >/dev/null
+
+      - name: Install system dependency [Windows]
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract --no-progress -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'C:\Program Files\Tesseract-OCR' | Add-Content $env:GITHUB_PATH
+
+      - name: Build
+        working-directory: src
+        shell: bash
+        env:
+          BUILD_TARGET: ${{ secrets.BUILD_TARGET }}
+        run: |
+          set -euo pipefail
+          dotnet build "$BUILD_TARGET" -c Release -m:1 -nologo -v q
+
+      - name: Test
+        working-directory: src
+        shell: bash
+        env:
+          TEST_PROJECT: ${{ secrets.TEST_PROJECT }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          rc=0
+          for tfm in net8.0 net10.0; do
+            dotnet test "$TEST_PROJECT" -c Release -f "$tfm" \
+              -p:LeoSoftLicenseChannel=Test --nologo -v minimal \
+              --logger "trx;LogFileName=test-$tfm.trx" \
+              --results-directory reports || rc=1
+          done
+          exit "$rc"
+
+      - name: Verify results
+        if: always()
+        working-directory: src
+        shell: bash
+        env:
+          VERIFY_SCRIPT: ${{ secrets.VERIFY_SCRIPT }}
+        run: python "$VERIFY_SCRIPT" reports/test-net8.0.trx reports/test-net10.0.trx
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: results-${{ matrix.os }}
+          path: src/reports/*.trx
+          retention-days: 1
+          if-no-files-found: warn
